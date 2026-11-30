@@ -1,6 +1,48 @@
 import type { WebSearchResult, WebSearchSource } from '@deepseek-ai/dsh-web'
 import type { ProviderAdapter } from '../types.ts'
 
+/**
+ * Build the request headers for a SearXNG instance protected by a token.
+ *
+ * A SearXNG reverse proxy is commonly guarded by HTTP Basic auth, whose
+ * credential is exactly the `user:password` pair — either pasted verbatim or
+ * already base64-encoded. The upstream API-token guards use a bearer-style
+ * header instead. Send the shape the token looks like; a plain opaque token is
+ * still sent both ways, and the query-string parameters below carry it for
+ * instances that only accept `?token=`.
+ *
+ * @param token - Configured token: `user:pass`, base64 of that pair, or an
+ *   opaque API token.
+ * @returns Headers to merge into the search request.
+ */
+export function buildAuthHeaders(token: string): Record<string, string> {
+  const trimmed = token.trim()
+  if (trimmed.length === 0) return {}
+
+  // `user:password` — Basic auth credentials were pasted verbatim.
+  if (trimmed.includes(':')) {
+    const encoded = Buffer.from(trimmed, 'utf8').toString('base64')
+    return { Authorization: `Basic ${encoded}` }
+  }
+
+  // Already-base64 of a `user:password` pair: decoding yields the colon.
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
+    try {
+      const decoded = Buffer.from(trimmed, 'base64').toString('utf8')
+      if (decoded.includes(':')) return { Authorization: `Basic ${trimmed}` }
+    } catch {
+      // Not base64 after all; fall through to the token shapes.
+    }
+  }
+
+  // Opaque API token: cover the bearer and X-API-Key guards in one request.
+  return {
+    Authorization: `Bearer ${trimmed}`,
+    'X-API-Key': trimmed,
+    'X-Searxng-Token': trimmed,
+  }
+}
+
 export class SearxngAdapter implements ProviderAdapter {
   readonly id = 'searxng'
   private readonly urlProvider: () => string | undefined
@@ -16,12 +58,12 @@ export class SearxngAdapter implements ProviderAdapter {
 
   isAvailable(): boolean {
     const url = this.urlProvider()
-    return Boolean(url && url.trim().length > 0)
+    return Boolean(url && typeof url === 'string' && url.trim().length > 0)
   }
 
   async search(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchResult> {
     const baseUrl = this.urlProvider()
-    if (!baseUrl) throw new Error('SearXNG URL is missing')
+    if (!baseUrl || typeof baseUrl !== 'string') throw new Error('SearXNG URL is missing')
 
     const token = this.tokenProvider ? await this.tokenProvider() : undefined
     const cleanBase = baseUrl.replace(/\/+$/, '')
@@ -29,23 +71,21 @@ export class SearxngAdapter implements ProviderAdapter {
     url.searchParams.set('q', query)
     url.searchParams.set('format', 'json')
 
-    if (token && token.trim().length > 0) {
+    const authHeaders = token && token.trim().length > 0 ? buildAuthHeaders(token) : {}
+
+    // Only opaque tokens belong in the query string: a `user:password` pair
+    // would land in proxy access logs.
+    if (token && token.trim().length > 0 && authHeaders.Authorization?.startsWith('Bearer ')) {
       url.searchParams.set('token', token.trim())
       url.searchParams.set('auth', token.trim())
     }
 
-    const headers: Record<string, string> = {
-      'Accept': 'application/json',
-    }
-
-    if (token && token.trim().length > 0) {
-      headers['Authorization'] = `Bearer ${token.trim()}`
-      headers['X-Searxng-Token'] = token.trim()
-    }
-
     const response = await fetch(url.toString(), {
       method: 'GET',
-      headers,
+      headers: {
+        Accept: 'application/json',
+        ...authHeaders,
+      },
       signal,
     })
 

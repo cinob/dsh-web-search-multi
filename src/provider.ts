@@ -5,6 +5,7 @@ import type {
   WebSearchSource,
 } from '@deepseek-ai/dsh-web'
 import type { MultiSearchConfig, ProviderAdapter, SearchProviderKind } from './types.ts'
+import { plainConfig } from './config-value.ts'
 import { So360Adapter } from './adapters/so360.ts'
 import { BingAdapter } from './adapters/bing.ts'
 import { BaiduAdapter } from './adapters/baidu.ts'
@@ -88,7 +89,9 @@ export class MultiSearchProvider implements WebSearchProvider {
     const rawQuery = request.query || ''
     const cleanQuery = rawQuery.replace(/^[\"'“”‘’\s]+|[\"'“”‘’\s]+$/g, '').replace(/[\"'“”‘’]/g, ' ').replace(/\s+/g, ' ').trim()
 
-    const config = this.configProvider()
+    // Unwrap `volatile` references: a reference object would fail the adapter
+    // lookup below and silently drop the selected provider from the candidates.
+    const config = plainConfig(this.configProvider())
     const specified = config.provider ?? 'auto'
     const maxResults = request.maxResults ?? 8
     const enableFallback = config.enableFallback !== false

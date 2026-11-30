@@ -124,3 +124,51 @@ test('MultiSearchProvider cleans sources and omits null/undefined publishedAt or
   assert.equal(result.sources[2].publishedAt, '2026-08-26')
   assert.equal(typeof result.sources[2].publishedAt, 'string')
 })
+
+test('SearxngAdapter sends Basic auth for user:password tokens', async () => {
+  const cases: Array<[string, string]> = [
+    ['admin:s3cret', 'Basic ' + Buffer.from('admin:s3cret').toString('base64')],
+    [Buffer.from('admin:s3cret').toString('base64'), 'Basic ' + Buffer.from('admin:s3cret').toString('base64')],
+  ]
+
+  const originalFetch = globalThis.fetch
+  const seen: Array<Record<string, string>> = []
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen.push(init?.headers ?? {})
+    return new Response(JSON.stringify({ results: [{ url: 'https://example.com/1', title: 't' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    for (const [token, expected] of cases) {
+      const adapter = new SearxngAdapter(() => 'https://search.example.com', async () => token)
+      await adapter.search('DeepSeek', 1)
+      assert.equal(seen.at(-1)?.Authorization, expected, `token ${token} must use Basic auth`)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('SearxngAdapter sends bearer and X-API-Key for opaque tokens', async () => {
+  const originalFetch = globalThis.fetch
+  let seen: Record<string, string> = {}
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen = init?.headers ?? {}
+    return new Response(JSON.stringify({ results: [{ url: 'https://example.com/1', title: 't' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const adapter = new SearxngAdapter(() => 'https://search.example.com', async () => 'opaque-api-token')
+    await adapter.search('DeepSeek', 1)
+    assert.equal(seen.Authorization, 'Bearer opaque-api-token')
+    assert.equal(seen['X-API-Key'], 'opaque-api-token')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
