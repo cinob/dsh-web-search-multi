@@ -1,24 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Context, Service } from '/home/cinob/programs/deepseek-harness/vendor/cordis/lib/index.js'
-import { SettingsProvider } from '/home/cinob/programs/deepseek-harness/packages/settings/settings/lib/index.js'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { apply, Config, WEB_SEARCH_MULTI_SETTINGS_NAMESPACE } from '../src/index.ts'
+import { plainConfig } from '../src/config-value.ts'
 import { SETTINGS_ROUTE } from '../src/web.ts'
 
-class MockSettingsProvider extends SettingsProvider {
-  storage: Record<string, any> = {}
+class MockSettingsForms extends Service {
+  storage: Record<string, Record<string, unknown>> = {}
 
   constructor(ctx: Context) {
-    super(ctx)
-    this.writable = true
+    super(ctx, 'settings')
   }
 
-  async load() {
-    return this.storage
+  describe() {
+    return Object.entries(this.storage).map(([ns, user]) => ({
+      ns,
+      value: user,
+      user,
+    }))
   }
 
-  async persist(ns: string, section: any) {
-    this.storage[ns] = section
+  async update(ns: string, patch: Record<string, unknown>) {
+    this.storage[ns] = { ...this.storage[ns], ...patch }
+    this.ctx.emit('settings/document-updated' as any, ns)
   }
 }
 
@@ -50,7 +54,7 @@ class MockWebServerProvider extends Service {
 }
 
 test('Config schema validates defaults and custom properties', () => {
-  const defaults = Config({})
+  const defaults = plainConfig(Config({}))
   assert.equal(defaults.provider, 'auto')
   assert.equal(defaults.enableFallback, true)
   assert.equal(defaults.searxngUrl, '')
@@ -60,7 +64,7 @@ test('Config schema validates defaults and custom properties', () => {
   assert.equal(defaults.bochaApiKeyEnv, 'BOCHA_API_KEY')
   assert.equal(defaults.searxngTokenEnv, 'SEARXNG_TOKEN')
 
-  const overridden = Config({ provider: 'bing', enableFallback: false, searxngUrl: 'https://search.example.com' })
+  const overridden = plainConfig(Config({ provider: 'bing', enableFallback: false, searxngUrl: 'https://search.example.com' }))
   assert.equal(overridden.provider, 'bing')
   assert.equal(overridden.enableFallback, false)
   assert.equal(overridden.searxngUrl, 'https://search.example.com')
@@ -73,14 +77,11 @@ test('persisted fields are volatile so DSH settings can write them', () => {
   }
 })
 
-test('apply registers namespace with ctx.settings and handles settings updates without error', async () => {
+test('apply syncs with ctx.settings describe/update without error', async () => {
   const ctx = new Context()
-  const settings = new MockSettingsProvider(ctx)
+  const settings = new MockSettingsForms(ctx)
   const web = new MockWebProvider(ctx)
   const webServer = new MockWebServerProvider(ctx)
-
-  // simulate settings loaded
-  settings.publish({})
 
   // Apply plugin
   apply(ctx, { provider: 'auto', enableFallback: true })
@@ -91,14 +92,10 @@ test('apply registers namespace with ctx.settings and handles settings updates w
   assert.equal(web.registeredProviders.length, 1)
   assert.equal(webServer.routes.length, 1)
   assert.equal(webServer.routes[0].path, SETTINGS_ROUTE)
+  assert.equal(web.registeredProviders[0].configProvider().provider, 'auto')
+  assert.equal(web.registeredProviders[0].configProvider().enableFallback, true)
 
-  // Verify settings namespace is registered
-  const currentSettings = settings.get(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE)
-  assert.ok(currentSettings)
-  assert.equal(currentSettings.provider, 'auto')
-  assert.equal(currentSettings.enableFallback, true)
-
-  // Update settings via ctx.settings - this was throwing in Issue #1
+  // Update settings via ctx.settings - triggers settings/document-updated sync
   await assert.doesNotReject(async () => {
     await settings.update(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, {
       provider: 'bing',
@@ -106,19 +103,18 @@ test('apply registers namespace with ctx.settings and handles settings updates w
     })
   })
 
-  const updatedSettings = settings.get(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE)
-  assert.equal(updatedSettings?.provider, 'bing')
-  assert.equal(updatedSettings?.enableFallback, false)
+  const synced = web.registeredProviders[0].configProvider()
+  assert.equal(synced.provider, 'bing')
+  assert.equal(synced.enableFallback, false)
   assert.equal(settings.storage[WEB_SEARCH_MULTI_SETTINGS_NAMESPACE]?.provider, 'bing')
 })
 
 test('Web settings backend save action updates and persists to ctx.settings', async () => {
   const ctx = new Context()
-  const settings = new MockSettingsProvider(ctx)
+  const settings = new MockSettingsForms(ctx)
   const web = new MockWebProvider(ctx)
   const webServer = new MockWebServerProvider(ctx)
 
-  settings.publish({})
   apply(ctx)
 
   // Wait for ctx.inject fibers to settle
@@ -172,25 +168,22 @@ test('Compiled lib/index.js apply exports work identically with ctx.settings', a
   assert.equal(lib.WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, 'web-search-multi')
 
   const ctx = new Context()
-  const settings = new MockSettingsProvider(ctx)
+  const settings = new MockSettingsForms(ctx)
   const web = new MockWebProvider(ctx)
   const webServer = new MockWebServerProvider(ctx)
 
-  settings.publish({})
   lib.apply(ctx, { provider: 'baidu' })
 
   await new Promise((r) => setTimeout(r, 10))
 
-  const registeredSettings = settings.get(lib.WEB_SEARCH_MULTI_SETTINGS_NAMESPACE)
-  assert.equal(registeredSettings?.provider, 'baidu')
+  assert.equal(web.registeredProviders[0].configProvider().provider, 'baidu')
 
   await settings.update(lib.WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, {
     provider: 'tavily',
     enableFallback: true,
   })
 
-  const updatedSettings = settings.get(lib.WEB_SEARCH_MULTI_SETTINGS_NAMESPACE)
-  assert.equal(updatedSettings?.provider, 'tavily')
+  assert.equal(web.registeredProviders[0].configProvider().provider, 'tavily')
   assert.equal(settings.storage[lib.WEB_SEARCH_MULTI_SETTINGS_NAMESPACE]?.provider, 'tavily')
 })
 
