@@ -95,9 +95,9 @@ export function apply(ctx: Context, initialConfig: MultiSearchConfig = {}): void
 
       const row = section as { value?: unknown; user?: unknown }
       // `user` holds only the profile-patch fields this page writes; `value` is
-      // the fully resolved config (defaults included). Prefer the explicit user
-      // section so a default never masks a stored choice.
-      for (const layer of [row.user, row.value]) {
+      // the fully resolved config (defaults included). Apply `value` first and
+      // `user` last, so a schema default never masks a stored choice.
+      for (const layer of [row.value, row.user]) {
         if (!layer || typeof layer !== 'object') continue
         const next = plainConfig(layer as MultiSearchConfig)
         for (const key of ['provider', 'enableFallback', 'searxngUrl'] as const) {
@@ -117,7 +117,11 @@ export function apply(ctx: Context, initialConfig: MultiSearchConfig = {}): void
       const settings = sctx.get('settings')
       if (!settings) return
       syncFromSettings(settings)
-      const onUpdated = (_ns: string): void => {
+      // `settings/document-updated` fires for every plugin, and `describe()`
+      // synchronously re-reads the whole profile directory from disk. Ignore
+      // revisions from other namespaces so only this plugin's saves cost a read.
+      const onUpdated = (ns: string): void => {
+        if (ns !== WEB_SEARCH_MULTI_SETTINGS_NAMESPACE) return
         try {
           syncFromSettings(settings)
         } catch {

@@ -58,3 +58,24 @@ test('plainConfig omits absent keys instead of inventing defaults', () => {
   assert.deepEqual(plainConfig({}), {})
   assert.deepEqual(plainConfig(undefined), {})
 })
+
+test('readVolatile returns undefined when a reference refuses to read', () => {
+  // The reference must not be returned as-is: it is a truthy object, so the
+  // caller's `??`/`||` fallback would never run.
+  const broken = {
+    get: () => { throw new Error('stale volatile ref') },
+    [Symbol.for('cosmokit.volatile.write')]: () => {},
+  }
+  assert.equal(readVolatile(broken as any), undefined)
+})
+
+test('plainConfig drops a field whose volatile reference refuses to read', () => {
+  const config = {
+    searxngUrl: {
+      get: () => { throw new Error('stale volatile ref') },
+      [Symbol.for('cosmokit.volatile.write')]: () => {},
+    },
+    provider: volatileRef('bing'),
+  }
+  assert.deepEqual(plainConfig(config as any), { provider: 'bing' })
+})

@@ -229,7 +229,10 @@ export class MultiSearchWebBackend {
       try {
         const body = await this.readBody(req)
         if (body.action === 'save') {
-          const current = this.getConfig()
+          // Unwrap first: this branch reads the credential refs
+          // (`tavilyApiKeyEnv` & co.) and folds them into the saved config, so a
+          // `volatile` reference here would be stored and break key lookup.
+          const current = plainConfig(this.getConfig())
           const updated: MultiSearchConfig = {
             ...current,
             provider: body.provider ?? current.provider,

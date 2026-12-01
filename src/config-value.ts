@@ -10,33 +10,57 @@
  * @module dsh-web-search-multi/config-value
  */
 
-import type { MultiSearchConfig, SearchProviderKind } from './types.ts'
+import type { MultiSearchConfig } from './types.ts'
+
+/**
+ * Write hook Cosmokit stamps on a `volatile` reference. Checking for it keeps
+ * the detection identical to Cosmokit's own `isVolatile()` across ESM/CJS
+ * copies of the shared library.
+ */
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write')
 
 /** A schemastery volatile reference, detected structurally across ESM/CJS copies. */
 interface VolatileRef<T> {
   get: () => T
 }
 
+/** Whether a value is a schemastery `volatile` reference. */
+export function isVolatileRef(value: unknown): value is VolatileRef<unknown> {
+  return typeof value === 'object' && value !== null && VOLATILE_WRITE in value
+}
+
 /**
  * Unwrap a value that schemastery resolved through a `volatile` field.
  *
  * @param value - A raw or already-unwrapped config value.
- * @returns The plain value behind the reference, or `value` untouched.
+ * @returns The plain value behind the reference, `value` untouched when it is
+ *   not a reference, or `undefined` when the reference refuses to read.
  */
-export function readVolatile<T>(value: T): T {
-  if (value !== null && typeof value === 'object') {
-    const candidate = value as unknown as Partial<VolatileRef<unknown>>
-    if (typeof candidate.get === 'function') {
-      try {
-        return candidate.get() as T
-      } catch {
-        // A reference that refuses to read stays as-is so the caller's
-        // `??`/`||` fallbacks still produce a usable value.
-      }
+export function readVolatile<T>(value: T): T | undefined {
+  if (isVolatileRef(value)) {
+    try {
+      return value.get() as T
+    } catch {
+      // A reference that cannot be read yields `undefined` rather than the
+      // reference itself, so the caller's `??`/`||` fallback still runs
+      // (a reference object is truthy and would mask the default).
+      return undefined
     }
   }
   return value
 }
+
+/** Every field `plainConfig()` unwraps, in declaration order. */
+const CONFIG_KEYS = [
+  'provider',
+  'enableFallback',
+  'searxngUrl',
+  'tavilyApiKeyEnv',
+  'braveApiKeyEnv',
+  'serperApiKeyEnv',
+  'bochaApiKeyEnv',
+  'searxngTokenEnv',
+] as const satisfies ReadonlyArray<keyof MultiSearchConfig>
 
 /**
  * Unwrap every field of a config object, whether it arrived as raw profile
@@ -47,25 +71,15 @@ export function readVolatile<T>(value: T): T {
  * @returns The same keys with every `volatile` reference replaced by its value.
  */
 export function plainConfig(config: Partial<MultiSearchConfig> | undefined): MultiSearchConfig {
-  const source = (config ?? {}) as Partial<MultiSearchConfig>
+  const source = (config ?? {}) as Record<string, unknown>
   const result: MultiSearchConfig = {}
 
-  const provider = readVolatile(source.provider)
-  if (provider !== undefined) result.provider = provider as SearchProviderKind
-  const enableFallback = readVolatile(source.enableFallback)
-  if (enableFallback !== undefined) result.enableFallback = enableFallback
-  const searxngUrl = readVolatile(source.searxngUrl)
-  if (searxngUrl !== undefined) result.searxngUrl = searxngUrl
-  const tavilyApiKeyEnv = readVolatile(source.tavilyApiKeyEnv)
-  if (tavilyApiKeyEnv !== undefined) result.tavilyApiKeyEnv = tavilyApiKeyEnv
-  const braveApiKeyEnv = readVolatile(source.braveApiKeyEnv)
-  if (braveApiKeyEnv !== undefined) result.braveApiKeyEnv = braveApiKeyEnv
-  const serperApiKeyEnv = readVolatile(source.serperApiKeyEnv)
-  if (serperApiKeyEnv !== undefined) result.serperApiKeyEnv = serperApiKeyEnv
-  const bochaApiKeyEnv = readVolatile(source.bochaApiKeyEnv)
-  if (bochaApiKeyEnv !== undefined) result.bochaApiKeyEnv = bochaApiKeyEnv
-  const searxngTokenEnv = readVolatile(source.searxngTokenEnv)
-  if (searxngTokenEnv !== undefined) result.searxngTokenEnv = searxngTokenEnv
+  for (const key of CONFIG_KEYS) {
+    const value = readVolatile(source[key])
+    // Absent keys stay absent: `plainConfig()` must not invent defaults here,
+    // the layers it is merged into already carry them.
+    if (value !== undefined) Object.assign(result, { [key]: value })
+  }
 
   return result
 }

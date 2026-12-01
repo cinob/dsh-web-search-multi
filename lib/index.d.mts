@@ -39,6 +39,16 @@ export declare class MultiSearchProvider implements WebSearchProvider {
   private readonly resolveCredential;
   private readonly resolveEnv;
   constructor(configOrProvider: MultiSearchConfig | (() => MultiSearchConfig), resolveCredential: (ref: string) => Promise<string | undefined> | string | undefined, resolveEnv?: (key: string) => string | undefined);
+  /**
+   * Current config with every `volatile` reference unwrapped.
+   *
+   * Adapter closures read through this rather than through `configProvider()`
+   * directly: a reference object reaching `SearxngAdapter.isAvailable()` fails
+   * its `typeof url === 'string'` guard and the provider is dropped silently.
+   *
+   * @returns The plain config the adapters and the search loop act on.
+   */
+  private readConfig;
   available(): boolean;
   search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>;
 }

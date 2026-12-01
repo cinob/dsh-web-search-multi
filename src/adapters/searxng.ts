@@ -2,14 +2,40 @@ import type { WebSearchResult, WebSearchSource } from '@deepseek-ai/dsh-web'
 import type { ProviderAdapter } from '../types.ts'
 
 /**
+ * Whether a token is base64 that decodes to an explicit `user:password` pair.
+ *
+ * `Buffer.from(token, 'base64')` never throws in Node: it silently drops or
+ * substitutes bytes it cannot decode. Guessing on the character class alone
+ * therefore misclassifies opaque tokens whose decoded bytes happen to contain
+ * `0x3a`, dropping the bearer / X-API-Key / `?token=` fallbacks. Accept only
+ * text that survives a strict decode, carries no control characters or U+FFFD
+ * substitution, and re-encodes to the same token (padding aside).
+ *
+ * @param token - Candidate already-base64 token.
+ * @returns Whether the token is base64 of a `user:password` credential.
+ */
+function isBase64BasicCredential(token: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token) || token.length % 4 !== 0) return false
+
+  const decoded = Buffer.from(token, 'base64').toString('utf8')
+  if (!decoded.includes(':')) return false
+  // U+FFFD means the decoder replaced bytes; control characters mean the
+  // payload is binary or malformed. Neither is a pasted credential.
+  if (decoded.includes('\uFFFD') || /[\u0000-\u001f\u007f]/.test(decoded)) return false
+
+  const reencoded = Buffer.from(decoded, 'utf8').toString('base64').replace(/=+$/, '')
+  return reencoded === token.replace(/=+$/, '')
+}
+
+/**
  * Build the request headers for a SearXNG instance protected by a token.
  *
  * A SearXNG reverse proxy is commonly guarded by HTTP Basic auth, whose
  * credential is exactly the `user:password` pair — either pasted verbatim or
  * already base64-encoded. The upstream API-token guards use a bearer-style
- * header instead. Send the shape the token looks like; a plain opaque token is
- * still sent both ways, and the query-string parameters below carry it for
- * instances that only accept `?token=`.
+ * header instead. An explicit `user:password` shape always wins; otherwise the
+ * token is sent as bearer plus `X-API-Key`, and the query-string parameters in
+ * `search()` carry it for instances that only accept `?token=`.
  *
  * @param token - Configured token: `user:pass`, base64 of that pair, or an
  *   opaque API token.
@@ -25,14 +51,9 @@ export function buildAuthHeaders(token: string): Record<string, string> {
     return { Authorization: `Basic ${encoded}` }
   }
 
-  // Already-base64 of a `user:password` pair: decoding yields the colon.
-  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
-    try {
-      const decoded = Buffer.from(trimmed, 'base64').toString('utf8')
-      if (decoded.includes(':')) return { Authorization: `Basic ${trimmed}` }
-    } catch {
-      // Not base64 after all; fall through to the token shapes.
-    }
+  // Already-base64 of a `user:password` pair: decoding yields a clean colon.
+  if (isBase64BasicCredential(trimmed)) {
+    return { Authorization: `Basic ${trimmed}` }
   }
 
   // Opaque API token: cover the bearer and X-API-Key guards in one request.

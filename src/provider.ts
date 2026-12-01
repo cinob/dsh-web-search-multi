@@ -42,42 +42,55 @@ export class MultiSearchProvider implements WebSearchProvider {
     this.adapters.set(
       'tavily',
       new TavilyAdapter(async () => {
-        const ref = this.configProvider().tavilyApiKeyEnv || 'TAVILY_API_KEY'
+        const ref = this.readConfig().tavilyApiKeyEnv || 'TAVILY_API_KEY'
         return (await this.resolveCredential(ref)) || this.resolveEnv('TAVILY_API_KEY')
       }),
     )
     this.adapters.set(
       'brave',
       new BraveAdapter(async () => {
-        const ref = this.configProvider().braveApiKeyEnv || 'BRAVE_API_KEY'
+        const ref = this.readConfig().braveApiKeyEnv || 'BRAVE_API_KEY'
         return (await this.resolveCredential(ref)) || this.resolveEnv('BRAVE_API_KEY')
       }),
     )
     this.adapters.set(
       'serper',
       new SerperAdapter(async () => {
-        const ref = this.configProvider().serperApiKeyEnv || 'SERPER_API_KEY'
+        const ref = this.readConfig().serperApiKeyEnv || 'SERPER_API_KEY'
         return (await this.resolveCredential(ref)) || this.resolveEnv('SERPER_API_KEY')
       }),
     )
     this.adapters.set(
       'bocha',
       new BochaAdapter(async () => {
-        const ref = this.configProvider().bochaApiKeyEnv || 'BOCHA_API_KEY'
+        const ref = this.readConfig().bochaApiKeyEnv || 'BOCHA_API_KEY'
         return (await this.resolveCredential(ref)) || this.resolveEnv('BOCHA_API_KEY')
       }),
     )
     this.adapters.set(
       'searxng',
       new SearxngAdapter(
-        () => this.configProvider().searxngUrl || this.resolveEnv('SEARXNG_URL'),
+        () => this.readConfig().searxngUrl || this.resolveEnv('SEARXNG_URL'),
         async () => {
-          const ref = this.configProvider().searxngTokenEnv || 'SEARXNG_TOKEN'
+          const ref = this.readConfig().searxngTokenEnv || 'SEARXNG_TOKEN'
           return (await this.resolveCredential(ref)) || this.resolveEnv('SEARXNG_TOKEN')
         },
       ),
     )
     this.adapters.set('duckduckgo', new DuckDuckGoAdapter())
+  }
+
+  /**
+   * Current config with every `volatile` reference unwrapped.
+   *
+   * Adapter closures read through this rather than through `configProvider()`
+   * directly: a reference object reaching `SearxngAdapter.isAvailable()` fails
+   * its `typeof url === 'string'` guard and the provider is dropped silently.
+   *
+   * @returns The plain config the adapters and the search loop act on.
+   */
+  private readConfig(): MultiSearchConfig {
+    return plainConfig(this.configProvider())
   }
 
   available(): boolean {
@@ -91,7 +104,7 @@ export class MultiSearchProvider implements WebSearchProvider {
 
     // Unwrap `volatile` references: a reference object would fail the adapter
     // lookup below and silently drop the selected provider from the candidates.
-    const config = plainConfig(this.configProvider())
+    const config = this.readConfig()
     const specified = config.provider ?? 'auto'
     const maxResults = request.maxResults ?? 8
     const enableFallback = config.enableFallback !== false
