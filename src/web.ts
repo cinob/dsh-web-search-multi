@@ -6,6 +6,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MultiSearchConfig, SearchProviderKind } from './types.ts'
+import { plainConfig } from './config-value.ts'
 import { MultiSearchProvider } from './provider.ts'
 
 export const SETTINGS_ROUTE = '/_dsh/web-search-multi/settings'
@@ -109,7 +110,9 @@ export class MultiSearchWebBackend {
   }
 
   async snapshot(): Promise<MultiSearchSettingsSnapshot> {
-    const cfg = this.getConfig()
+    // Unwrap `volatile` references so the response carries plain scalars: the
+    // GUI binds these straight into inputs, and a reference serializes as `{}`.
+    const cfg = plainConfig(this.getConfig())
     const tavilyKeyRef = cfg.tavilyApiKeyEnv || 'TAVILY_API_KEY'
     const braveKeyRef = cfg.braveApiKeyEnv || 'BRAVE_API_KEY'
     const serperKeyRef = cfg.serperApiKeyEnv || 'SERPER_API_KEY'
@@ -134,7 +137,7 @@ export class MultiSearchWebBackend {
 
     return {
       config: {
-        provider: cfg.provider ?? 'auto',
+        provider: (cfg.provider ?? 'auto') as SearchProviderKind,
         enableFallback: cfg.enableFallback !== false,
         tavilyApiKeyConfigured,
         braveApiKeyConfigured,
@@ -226,7 +229,10 @@ export class MultiSearchWebBackend {
       try {
         const body = await this.readBody(req)
         if (body.action === 'save') {
-          const current = this.getConfig()
+          // Unwrap first: this branch reads the credential refs
+          // (`tavilyApiKeyEnv` & co.) and folds them into the saved config, so a
+          // `volatile` reference here would be stored and break key lookup.
+          const current = plainConfig(this.getConfig())
           const updated: MultiSearchConfig = {
             ...current,
             provider: body.provider ?? current.provider,
@@ -254,10 +260,11 @@ export class MultiSearchWebBackend {
         if (body.action === 'test') {
           const query = body.query || 'DeepSeek'
           const providerKind = body.provider as SearchProviderKind | undefined
+          const current = plainConfig(this.getConfig())
           const testConfig: MultiSearchConfig = {
-            ...this.getConfig(),
+            ...current,
             provider: providerKind ?? 'auto',
-            searxngUrl: body.searxngUrl || this.getConfig().searxngUrl,
+            searxngUrl: body.searxngUrl || current.searxngUrl,
           }
 
           const resolveTestCredential = async (ref: string): Promise<string | undefined> => {

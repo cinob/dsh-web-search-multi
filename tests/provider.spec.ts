@@ -124,3 +124,151 @@ test('MultiSearchProvider cleans sources and omits null/undefined publishedAt or
   assert.equal(result.sources[2].publishedAt, '2026-08-26')
   assert.equal(typeof result.sources[2].publishedAt, 'string')
 })
+
+test('SearxngAdapter sends Basic auth for user:password tokens', async () => {
+  const cases: Array<[string, string]> = [
+    ['admin:s3cret', 'Basic ' + Buffer.from('admin:s3cret').toString('base64')],
+    [Buffer.from('admin:s3cret').toString('base64'), 'Basic ' + Buffer.from('admin:s3cret').toString('base64')],
+  ]
+
+  const originalFetch = globalThis.fetch
+  const seen: Array<Record<string, string>> = []
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen.push(init?.headers ?? {})
+    return new Response(JSON.stringify({ results: [{ url: 'https://example.com/1', title: 't' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    for (const [token, expected] of cases) {
+      const adapter = new SearxngAdapter(() => 'https://search.example.com', async () => token)
+      await adapter.search('DeepSeek', 1)
+      assert.equal(seen.at(-1)?.Authorization, expected, `token ${token} must use Basic auth`)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('SearxngAdapter sends bearer and X-API-Key for opaque tokens', async () => {
+  const originalFetch = globalThis.fetch
+  let seen: Record<string, string> = {}
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen = init?.headers ?? {}
+    return new Response(JSON.stringify({ results: [{ url: 'https://example.com/1', title: 't' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const adapter = new SearxngAdapter(() => 'https://search.example.com', async () => 'opaque-api-token')
+    await adapter.search('DeepSeek', 1)
+    assert.equal(seen.Authorization, 'Bearer opaque-api-token')
+    assert.equal(seen['X-API-Key'], 'opaque-api-token')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('SearxngAdapter keeps opaque tokens when base64 decoding merely happens to contain a colon', async () => {
+  // 48-char opaque token whose strict base64 decode yields U+FFFD bytes and a
+  // stray `:` — the old character-class heuristic sent this as Basic auth and
+  // dropped the bearer / X-API-Key / `?token=` fallbacks.
+  const token = '67d1a5fb124c767034d2d8724b7386060a36602a33e95fec'
+  assert.ok(Buffer.from(token, 'base64').toString('utf8').includes(':'), 'fixture must exercise the misclassification path')
+
+  const originalFetch = globalThis.fetch
+  const seen: Array<{ headers: Record<string, string>; url: string }> = []
+  globalThis.fetch = (async (url: any, init: any) => {
+    seen.push({ headers: init?.headers ?? {}, url: String(url) })
+    return new Response(JSON.stringify({ results: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const adapter = new SearxngAdapter(() => 'https://search.example.com', async () => token)
+    await adapter.search('DeepSeek', 1)
+    assert.equal(seen.at(-1)?.headers.Authorization, `Bearer ${token}`)
+    assert.equal(seen.at(-1)?.headers['X-API-Key'], token)
+    assert.ok(seen.at(-1)?.url.includes('token='), 'opaque tokens stay in the query string fallback')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('SearxngAdapter round-trips base64 credentials and rejects non-canonical ones', async () => {
+  const originalFetch = globalThis.fetch
+  const seen: Array<Record<string, string>> = []
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen.push(init?.headers ?? {})
+    return new Response(JSON.stringify({ results: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    // Canonical base64 of `user:password` -> Basic with the token verbatim.
+    const canonical = Buffer.from('svc:hunter2').toString('base64')
+    const basic = new SearxngAdapter(() => 'https://search.example.com', async () => canonical)
+    await basic.search('q', 1)
+    assert.equal(seen.at(-1)?.Authorization, `Basic ${canonical}`)
+
+    // Token that does not round-trip (decode/encode differs) stays opaque.
+    const padded = `${canonical.replace(/=+$/, '')}==`
+    const opaque = new SearxngAdapter(() => 'https://search.example.com', async () => padded)
+    await opaque.search('q', 1)
+    assert.equal(seen.at(-1)?.Authorization, `Bearer ${padded}`)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('MultiSearchProvider reads volatile config through plainConfig for its adapter closures', async () => {
+  // Shape `SettingsForms.describe()` hands back: `volatile` references, not scalars.
+  const write = Symbol.for('cosmokit.volatile.write')
+  const volatileRef = <T>(initial: T) => {
+    let current = initial
+    return Object.freeze({ get: () => current, [write]: (next: T) => { current = next } })
+  }
+  const config = {
+    provider: volatileRef('searxng'),
+    enableFallback: volatileRef(true),
+    searxngUrl: volatileRef('https://search.example.com'),
+    searxngTokenEnv: volatileRef('SEARXNG_TOKEN'),
+  }
+
+  const provider = new MultiSearchProvider(
+    () => config as any,
+    async (ref) => (ref === 'SEARXNG_TOKEN' ? 'opaque-token' : undefined),
+    () => undefined,
+  )
+
+  // A raw reference reaching `SearxngAdapter.isAvailable()` fails its
+  // `typeof url === 'string'` guard and SearXNG is dropped silently.
+  const searxng = (provider as any).adapters.get('searxng')
+  assert.equal(await searxng.isAvailable(), true, 'SearXNG must stay available with a volatile config')
+
+  const originalFetch = globalThis.fetch
+  const seen: Array<Record<string, string>> = []
+  globalThis.fetch = (async (_url: any, init: any) => {
+    seen.push(init?.headers ?? {})
+    return new Response(JSON.stringify({ results: [{ url: 'https://example.com/1', title: 't' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const result = await provider.search({ query: 'DeepSeek', maxResults: 1 })
+    assert.equal(result.sources.length, 1)
+    assert.equal(seen.at(-1)?.['X-API-Key'], 'opaque-token', 'token env ref was resolved through the volatile config')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

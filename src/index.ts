@@ -10,6 +10,7 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-web'
 import { MultiSearchProvider, MULTI_SEARCH_PROVIDER_ID } from './provider.ts'
 import type { MultiSearchConfig, SearchProviderKind } from './types.ts'
+import { plainConfig } from './config-value.ts'
 import { MultiSearchWebBackend, installMultiSearchWeb } from './web.ts'
 
 // Polyfill .volatile() for schemastery < 3.18.6 compatibility
@@ -64,23 +65,72 @@ export function apply(ctx: Context, initialConfig: MultiSearchConfig = {}): void
     serperApiKeyEnv: 'SERPER_API_KEY',
     bochaApiKeyEnv: 'BOCHA_API_KEY',
     searxngTokenEnv: 'SEARXNG_TOKEN',
-    ...initialConfig,
+    ...plainConfig(initialConfig),
   }
 
-  // Hook into ctx.settings to load and watch persistent settings from ~/.dsh/settings.yaml
+  /**
+   * Re-read the persisted values from `ctx.settings` and fold them into the
+   * live config.
+   *
+   * `SettingsForms` exposes `describe()`/`update()`/`replace()`/`mutate()` and
+   * has no `register()` scope, so the persisted section has to be read back out
+   * of `describe()` rather than through a subscription. Every read is
+   * defensive: a settings service that is absent, still starting, or shaped
+   * differently must leave the current config intact.
+   */
+  let syncing = false
+  const syncFromSettings = (settings: any): void => {
+    // `describe()` itself announces document revisions, so re-entering here
+    // from the event it emits would recurse.
+    if (syncing) return
+    syncing = true
+    try {
+      let section: unknown
+      try {
+        section = settings.describe?.()?.find?.((row: any) => row.ns === WEB_SEARCH_MULTI_SETTINGS_NAMESPACE)
+      } catch {
+        return
+      }
+      if (!section || typeof section !== 'object') return
+
+      const row = section as { value?: unknown; user?: unknown }
+      // `user` holds only the profile-patch fields this page writes; `value` is
+      // the fully resolved config (defaults included). Apply `value` first and
+      // `user` last, so a schema default never masks a stored choice.
+      for (const layer of [row.value, row.user]) {
+        if (!layer || typeof layer !== 'object') continue
+        const next = plainConfig(layer as MultiSearchConfig)
+        for (const key of ['provider', 'enableFallback', 'searxngUrl'] as const) {
+          if (next[key] !== undefined) currentConfig = { ...currentConfig, [key]: next[key] }
+        }
+      }
+    } finally {
+      syncing = false
+    }
+  }
+
+  // Fold in values already persisted to the profile patch, then follow later
+  // document revisions (the settings page saves through `configEditor`, which
+  // emits this event).
   ctx.inject(['settings'], (sctx) => {
     try {
-      const scope = sctx.settings.register(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, Config, {
-        base: currentConfig,
-      })
-      if (scope) {
-        currentConfig = { ...currentConfig, ...scope.get() }
-        scope.watch(() => {
-          currentConfig = { ...currentConfig, ...scope.get() }
-        })
+      const settings = sctx.get('settings')
+      if (!settings) return
+      syncFromSettings(settings)
+      // `settings/document-updated` fires for every plugin, and `describe()`
+      // synchronously re-reads the whole profile directory from disk. Ignore
+      // revisions from other namespaces so only this plugin's saves cost a read.
+      const onUpdated = (ns: string): void => {
+        if (ns !== WEB_SEARCH_MULTI_SETTINGS_NAMESPACE) return
+        try {
+          syncFromSettings(settings)
+        } catch {
+          // A settings read failure must not take down the search provider.
+        }
       }
+      sctx.on('settings/document-updated', onUpdated)
     } catch {
-      // ignore if already registered
+      // Settings is optional; without it the plugin runs on profile config.
     }
   })
 
@@ -135,15 +185,18 @@ export function apply(ctx: Context, initialConfig: MultiSearchConfig = {}): void
     ctx,
     () => currentConfig,
     async (updated) => {
-      currentConfig = { ...currentConfig, ...updated }
+      // Unwrap first: `updated` may still carry volatile references, and
+      // `settings.update()` rejects a reference where a plain value is required.
+      const plain = plainConfig(updated)
+      currentConfig = { ...currentConfig, ...plain }
       try {
         const settings = ctx.get('settings')
         if (settings && typeof settings.update === 'function') {
-          await settings.update(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, {
-            provider: updated.provider,
-            enableFallback: updated.enableFallback,
-            searxngUrl: updated.searxngUrl,
-          })
+          const patch: MultiSearchConfig = {}
+          if (plain.provider !== undefined) patch.provider = plain.provider
+          if (plain.enableFallback !== undefined) patch.enableFallback = plain.enableFallback
+          if (plain.searxngUrl !== undefined) patch.searxngUrl = plain.searxngUrl
+          await settings.update(WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, patch)
         }
       } catch (err) {
         console.warn('[dsh-web-search-multi] Failed to persist settings to ctx.settings:', err)

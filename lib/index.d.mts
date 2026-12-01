@@ -1,8 +1,12 @@
-import z from "@deepseek-ai/schemastery";
+/**
+ * `dsh-web-search-multi`: Multi-provider WebSearchProvider for DeepSeek Harness.
+ * Supports Tavily, Brave, Serper (Google), Bocha, SearXNG, Bing, Baidu, 360, and DuckDuckGo.
+ *
+ * @module dsh-web-search-multi
+ */
 import { Context } from "@deepseek-ai/cordis";
+import z from "@deepseek-ai/schemastery";
 import { WebSearchProvider, WebSearchRequest, WebSearchResult } from "@deepseek-ai/dsh-web";
-
-//#region src/types.d.ts
 type SearchProviderKind = 'auto' | 'so360' | 'bing' | 'baidu' | 'tavily' | 'brave' | 'serper' | 'bocha' | 'searxng' | 'duckduckgo';
 interface MultiSearchConfig {
   /**
@@ -27,29 +31,34 @@ interface MultiSearchConfig {
   /** Credential reference for SearXNG Token (default: SEARXNG_TOKEN). */
   searxngTokenEnv?: string;
 }
-//#endregion
-//#region src/provider.d.ts
-declare const MULTI_SEARCH_PROVIDER_ID = "multi-search";
-declare class MultiSearchProvider implements WebSearchProvider {
+export declare const MULTI_SEARCH_PROVIDER_ID = "multi-search";
+export declare class MultiSearchProvider implements WebSearchProvider {
   readonly id = "multi-search";
   private readonly adapters;
   private readonly configProvider;
   private readonly resolveCredential;
   private readonly resolveEnv;
   constructor(configOrProvider: MultiSearchConfig | (() => MultiSearchConfig), resolveCredential: (ref: string) => Promise<string | undefined> | string | undefined, resolveEnv?: (key: string) => string | undefined);
+  /**
+   * Current config with every `volatile` reference unwrapped.
+   *
+   * Adapter closures read through this rather than through `configProvider()`
+   * directly: a reference object reaching `SearxngAdapter.isAvailable()` fails
+   * its `typeof url === 'string'` guard and the provider is dropped silently.
+   *
+   * @returns The plain config the adapters and the search loop act on.
+   */
+  private readConfig;
   available(): boolean;
   search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>;
 }
-//#endregion
-//#region src/index.d.ts
-declare const WEB_SEARCH_MULTI_SETTINGS_NAMESPACE = "web-search-multi";
+export declare const WEB_SEARCH_MULTI_SETTINGS_NAMESPACE = "web-search-multi";
 /** Cordis plugin name used by loader diagnostics. */
-declare const name = "dsh-web-search-multi";
+export declare const name = "dsh-web-search-multi";
 /** The web seam this provider registers into. */
-declare const inject: string[];
+export declare const inject: string[];
 /** Schemastery configuration schema for multi-search plugin and settings persistence. */
-declare const Config: z<MultiSearchConfig>;
+export declare const Config: z<MultiSearchConfig>;
 /** Register the multi-provider search backend with `ctx.web` and Web GUI routes. */
-declare function apply(ctx: Context, initialConfig?: MultiSearchConfig): void;
-//#endregion
-export { Config, MULTI_SEARCH_PROVIDER_ID, type MultiSearchConfig, MultiSearchProvider, type SearchProviderKind, WEB_SEARCH_MULTI_SETTINGS_NAMESPACE, apply, inject, name };
+export declare function apply(ctx: Context, initialConfig?: MultiSearchConfig): void;
+export type { MultiSearchConfig, SearchProviderKind };
